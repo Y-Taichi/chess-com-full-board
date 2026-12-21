@@ -1,0 +1,783 @@
+// ==UserScript==
+// @name         Chess.com Full-Board
+// @namespace    https://www.chess.com/
+// @version      1.0.0
+// @description  For the sake of your eyes, let us move whatever is above and below it out of the way for a bit...
+// @author       Y-Taichi
+// @license      MIT
+// @homepageURL  https://github.com/Y-Taichi/chess-com-full-board
+// @updateURL    https://raw.githubusercontent.com/Y-Taichi/chess-com-full-board/main/chess-com-full-board.user.js
+// @downloadURL  https://raw.githubusercontent.com/Y-Taichi/chess-com-full-board/main/chess-com-full-board.user.js
+// @match        https://www.chess.com/*
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const STYLE_ID = 'cmf-fullboard-style';
+  const ACTIVE_CLASS = 'cmf-active';
+  const READY_CLASS = 'cmf-ready';
+  const DESKTOP_MQ = window.matchMedia('(min-width: 60em)');
+  const COMPACT_HEIGHT_MQ = window.matchMedia('(max-height: 820px)');
+  const AVATAR_GAP_PERCENT = 55.5;
+
+  const ATTR_TOP_SPACER = 'data-cmf-top-spacer';
+  const ATTR_TOP_PAD = 'data-cmf-top-pad';
+  const ATTR_BOTTOM_SPACER = 'data-cmf-bottom-spacer';
+  const ATTR_BOTTOM_PAD = 'data-cmf-bottom-pad';
+  const ATTR_FLUSH_TOP = 'data-cmf-flush-top';
+  const ATTR_FLUSH_BOT = 'data-cmf-flush-bot';
+  const ATTR_COLLAPSE_ECO_BORDER = 'data-cmf-no-top-border';
+
+  const DENIED_PATH_PATTERNS = [
+    /^\/puzzles(?:\/|$)/,
+    /^\/daily-chess-puzzle(?:\/|$)/,
+    /^\/analysis(?:\/|$)/,
+    /^\/lessons(?:\/|$)/,
+    /^\/practice(?:\/|$)/,
+    /^\/openings(?:\/|$)/,
+    /^\/endgames(?:\/|$)/,
+    /^\/drills(?:\/|$)/,
+    /^\/vision(?:\/|$)/,
+    /^\/explorer(?:\/|$)/,
+    /^\/classroom(?:\/|$)/,
+    /^\/events(?:\/|$)/,
+    /^\/watch(?:\/|$)/,
+    /^\/tv(?:\/|$)/,
+    /^\/variants(?:\/|$)/,
+    /^\/play\/online\/(?:watch|tournaments|leagues|events)(?:\/|$)/,
+    /^\/game\/review(?:\/|$)/,
+    /\/review(?:\/|$)/,
+    /\/analysis(?:\/|$)/,
+  ];
+
+  const ALLOWED_PATH_PATTERNS = [
+    /^\/play\/online(?:\/|$)/,
+    /^\/play\/computer(?:\/|$)/,
+    /^\/play\/coach(?:\/|$)/,
+    /^\/play\/arena(?:\/|$)/,
+    /^\/game\/live(?:\/|$)/,
+    /^\/game\/daily(?:\/|$)/,
+    /^\/game\/computer(?:\/|$)/,
+    /^\/game\/\d+(?:\/|$)/,
+  ];
+
+  const HEADER_SELECTORS = [
+    '.cc-sidebar-header-component',
+    '[class*="cc-sidebar-header-component"]',
+    '.sidebar-header-component',
+    '.tabs-component',
+    '[class*="tabs-component"]',
+    '[role="tablist"]',
+  ];
+
+  const CONTROLS_SELECTORS = [
+    '.game-controls-controller-component',
+    '[class*="game-controls-controller-component"]',
+    '.live-game-buttons-component',
+    '[class*="live-game-buttons-component"]',
+    '.game-over-buttons-component',
+    '[class*="game-over-buttons-component"]',
+    '.daily-game-footer-component',
+    '[class*="daily-game-footer-component"]',
+  ];
+
+  const CSS = `
+@media all and (min-width: 60em) {
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) {
+    --playerHeight: 0rem !important;
+    --playersHeight: 0rem !important;
+    --gutterBoardToTopPlayer: 0rem !important;
+    --gutterBoardToBottomPlayer: 0rem !important;
+  }
+
+  /* サイドバー上端・下端のプレイヤー情報用スペース確保 */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) [${ATTR_TOP_SPACER}="1"] {
+    margin-bottom: var(--cmf-slot-h, 60px) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) [${ATTR_TOP_PAD}="1"] {
+    padding-top: var(--cmf-slot-h, 60px) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) [${ATTR_BOTTOM_SPACER}="1"] {
+    margin-top: var(--cmf-slot-h, 60px) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) [${ATTR_BOTTOM_PAD}="1"] {
+    padding-bottom: var(--cmf-slot-h, 60px) !important;
+  }
+
+  /* プレイヤーバーの境界線とオープニングパネル上端線の二重線を防止 */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) [${ATTR_COLLAPSE_ECO_BORDER}="1"] {
+    border-top: 0 !important;
+  }
+
+  /* プレイヤーカードを右サイドバー内スロットへシームレス配置（DOMは移動せずVue/Reactと完全互換） */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-top,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-bottom {
+    position: absolute !important;
+    left: calc(100% + var(--cmf-gap, 0px)) !important;
+    right: auto !important;
+    bottom: auto !important;
+    margin: 0 !important;
+    padding: 0 12px !important;
+    box-sizing: border-box !important;
+    container-type: inline-size !important;
+    display: flex !important;
+    align-items: center !important;
+    background: var(--color-bg-subtlest, rgba(255, 255, 255, 0.02)) !important;
+    z-index: 12 !important;
+    overflow: visible !important;
+    --cmf-avatar-gap: ${AVATAR_GAP_PERCENT}cqi;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-top {
+    top: var(--cmf-top-top, 0px) !important;
+    width: var(--cmf-top-width, 0px) !important;
+    height: var(--cmf-top-height, 60px) !important;
+    border-bottom: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.1)) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-top[${ATTR_FLUSH_TOP}="1"] {
+    border-top-left-radius: var(--radius-5, 0.5rem) !important;
+    border-top-right-radius: var(--radius-5, 0.5rem) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-bottom {
+    top: calc(var(--cmf-shell-top-offset, 0px) + var(--boardRowHeight) - var(--cmf-bot-from-bottom, 188px)) !important;
+    width: var(--cmf-bot-width, 0px) !important;
+    height: var(--cmf-bot-height, 60px) !important;
+    border-top: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.1)) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-main > #board-layout-player-bottom[${ATTR_FLUSH_BOT}="1"] {
+    border-bottom-left-radius: var(--radius-5, 0.5rem) !important;
+    border-bottom-right-radius: var(--radius-5, 0.5rem) !important;
+  }
+
+  /* プレイヤー行内部の横レイアウト・縦中央揃え（ボット/コーチ対戦・オンライン対戦両対応） */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top > *,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom > * {
+    width: 100% !important;
+    height: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    min-width: 0 !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-component {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-width: 0 !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-container,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-container {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    height: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-wrapper,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-wrapper {
+    display: flex !important;
+    align-items: center !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    color: var(--color-text-bolder, var(--color-neutrals-white)) !important;
+    text-shadow: none !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-wrapper > :not(.player-row-avatar),
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-wrapper > :not(.player-row-avatar) {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    gap: 2px !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-avatar,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-avatar {
+    border-radius: var(--radius-2, 0.3rem) !important;
+    flex-shrink: 0 !important;
+    margin-inline-end: var(--cmf-avatar-gap, 3.5cqi) !important;
+  }
+
+  /* オンライン対戦側のプレイヤー情報ラップ保護 */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-avatar-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-avatar-component {
+    flex-shrink: 0 !important;
+    border-radius: var(--radius-2, 0.3rem) !important;
+    margin-inline-end: var(--cmf-avatar-gap, 3.5cqi) !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-tagline,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-tagline {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    color: var(--color-text-bolder, var(--color-neutrals-white)) !important;
+    text-shadow: none !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .user-tagline-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .user-tagline-component {
+    display: inline-flex !important;
+    align-items: center !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    white-space: nowrap !important;
+  }
+
+  /* ダークモード・ライトモード両方になじむテキスト色（標準デザインシステム準拠） */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .cc-user-block-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .cc-user-block-component {
+    display: inline-flex !important;
+    align-items: center !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    white-space: nowrap !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .cc-user-username-white,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .cc-user-username-white,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .user-username-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .user-username-component {
+    color: var(--color-text-bolder, var(--color-neutrals-white)) !important;
+    text-shadow: none !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    min-width: 0 !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .cc-user-rating-white,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .cc-user-rating-white,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .user-tagline-rating,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .user-tagline-rating,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .captured-pieces-score,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .captured-pieces-score {
+    color: var(--color-text-subtle, rgba(255, 255, 255, 0.5)) !important;
+    text-shadow: none !important;
+    flex-shrink: 0 !important;
+  }
+
+  /* 持ち駒がサイドバー外へはみ出す constrained 配置を解除 */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-constrained .player-row-pieces,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-constrained .player-row-pieces {
+    position: static !important;
+    left: auto !important;
+    right: auto !important;
+    top: auto !important;
+    bottom: auto !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-pieces,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-pieces {
+    display: flex !important;
+    align-items: center !important;
+    min-height: 0 !important;
+    line-height: 1 !important;
+    overflow: hidden !important;
+    white-space: nowrap !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-pieces:has(> .captured-pieces-icons:empty):not(:has(> .captured-pieces-score)):not(:has(> .captured-pieces-crowns:not(:empty))),
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-pieces:has(> .captured-pieces-icons:empty):not(:has(> .captured-pieces-score)):not(:has(> .captured-pieces-crowns:not(:empty))) {
+    display: none !important;
+  }
+
+  /* 時計・経過時間ピル（狭いサイドバーでも名前と両立） */
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .player-row-move-time,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .player-row-move-time {
+    margin-inline-start: 8px !important;
+    margin-inline-end: 0 !important;
+    flex-shrink: 0 !important;
+    height: 3.6rem !important;
+    min-width: clamp(8.6rem, 30%, 11.6rem) !important;
+    font-size: 1.8rem !important;
+  }
+
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .clock-component,
+  body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .clock-component {
+    margin-inline-start: 8px !important;
+    margin-inline-end: 0 !important;
+    flex-shrink: 0 !important;
+  }
+
+  /* ライトモード時は白時計ピルが白背景に溶け込まないよう極薄の枠線を追加 */
+  html.light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .move-time-time:not(.move-time-dark),
+  html.light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .move-time-time:not(.move-time-dark),
+  html.light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .clock-white,
+  html.light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .clock-white,
+  html.cc-ds-light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .move-time-time:not(.move-time-dark),
+  html.cc-ds-light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .move-time-time:not(.move-time-dark),
+  html.cc-ds-light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-top .clock-white,
+  html.cc-ds-light-mode body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) #board-layout-player-bottom .clock-white {
+    box-shadow: inset 0 0 0 1px var(--color-border-default, rgba(0, 0, 0, 0.12)) !important;
+  }
+
+  /* ノートPC等高さが低い画面でも棋譜欄が潰れないようコーチ吹き出し最小高さを調整 */
+  @media all and (max-height: 820px) {
+    body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) .play-controller-component:has(> .play-controller-messages) {
+      grid-template-rows: minmax(min(23.2rem, 22vh), max-content) 1fr auto !important;
+    }
+
+    body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) .play-controller-messages {
+      min-height: min(23.2rem, 22vh) !important;
+    }
+  }
+}
+`;
+
+  let resizeObserver = null;
+  let observedElements = new Set();
+  let bodyObserver = null;
+  let sidebarObserver = null;
+  let observedSidebar = null;
+  let rafId = 0;
+  let markedNodes = {
+    topSpacer: null,
+    topPad: null,
+    bottomSpacer: null,
+    bottomPad: null,
+    flushTop: null,
+    flushBot: null,
+    ecoPanel: null,
+    shell: null,
+    main: null,
+  };
+  let lastUrl = location.href;
+  let lastBodyClassSig = '';
+  let isApplying = false;
+
+  function ensureStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CSS;
+    parent.appendChild(style);
+  }
+
+  function normalizePath(pathname) {
+    let p = (pathname || '/').toLowerCase();
+    // 先頭のロケール接頭辞（例: /ja/play/coach, /en-us/game/live/123）を除去
+    p = p.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/(?:play|game|puzzles|analysis|lessons|practice|openings|endgames|drills|vision|explorer|classroom|events|watch|tv|variants|daily-chess-puzzle)(?:\/|$))/, '');
+    if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
+    return p;
+  }
+
+  function isGamePageUrl(pathname) {
+    const p = normalizePath(pathname);
+    for (const re of DENIED_PATH_PATTERNS) {
+      if (re.test(p)) return false;
+    }
+    for (const re of ALLOWED_PATH_PATTERNS) {
+      if (re.test(p)) return true;
+    }
+    return false;
+  }
+
+  function isVisible(el) {
+    if (!el || !(el instanceof Element)) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function getGameNodes() {
+    const body = document.body;
+    if (!body) return null;
+    if (!DESKTOP_MQ.matches) return null;
+    if (!isGamePageUrl(location.pathname)) return null;
+
+    const cl = body.classList;
+    if (!cl.contains('board-layout') || !cl.contains('with-players')) return null;
+    if (cl.contains('double-board') || cl.contains('theatre-mode') || cl.contains('events-layout-v2') || cl.contains('no-players')) {
+      return null;
+    }
+
+    const main = document.getElementById('board-layout-main');
+    const playerTop = document.getElementById('board-layout-player-top');
+    const playerBottom = document.getElementById('board-layout-player-bottom');
+    const sidebar = document.getElementById('board-layout-sidebar');
+
+    if (!main || !playerTop || !playerBottom || !sidebar) return null;
+    if (!playerTop.children.length || !playerBottom.children.length) return null;
+
+    const sidebarRect = sidebar.getBoundingClientRect();
+    if (sidebarRect.width < 200 || sidebarRect.height < 200) return null;
+
+    return { body, main, playerTop, playerBottom, sidebar };
+  }
+
+  function findSidebarShell(sidebar) {
+    const shell =
+      sidebar.querySelector('.sidebar-controller-container') ||
+      sidebar.querySelector('.sidebar-component') ||
+      sidebar.firstElementChild;
+    return shell && isVisible(shell) ? shell : sidebar;
+  }
+
+  function findTopAnchor(shell, shellRect) {
+    for (const sel of HEADER_SELECTORS) {
+      const candidates = shell.querySelectorAll(sel);
+      for (const el of candidates) {
+        if (!isVisible(el)) continue;
+        // サブコンテンツ内のタブやヘッダーを誤検出しないよう、サイドバー上端付近のみ対象
+        const r = el.getBoundingClientRect();
+        if (Math.abs(r.top - shellRect.top) > 12) continue;
+        if (r.height > 96 || r.width < shellRect.width * 0.6) continue;
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function findBottomAnchor(shell, shellRect) {
+    let best = null;
+    let bestBottom = -Infinity;
+
+    for (const sel of CONTROLS_SELECTORS) {
+      const candidates = shell.querySelectorAll(sel);
+      for (const el of candidates) {
+        if (!isVisible(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (shellRect.bottom - r.bottom > 28) continue;
+        if (r.height > shellRect.height * 0.45) continue;
+        if (r.bottom > bestBottom) {
+          best = el;
+          bestBottom = r.bottom;
+        }
+      }
+    }
+
+    if (!best) return null;
+
+    // 親が単なるコントロールラッパー（例: play-controller-component 直下の div）ならそこを持ち上げて
+    // クイック解析バー等もボトムプレイヤーの上に収まるようにする
+    let target = best;
+    while (target.parentElement && target.parentElement !== shell) {
+      const parent = target.parentElement;
+      const pStyle = getComputedStyle(parent);
+      const isLayoutHost = pStyle.display.includes('grid') || pStyle.display.includes('flex');
+      if (isLayoutHost && parent.children.length > 1) break;
+      if (parent.querySelector('.play-controller-moves-container, wc-simple-move-list, .move-list')) break;
+      const pr = parent.getBoundingClientRect();
+      if (pr.height > shellRect.height * 0.45) break;
+      target = parent;
+    }
+
+    return target;
+  }
+
+  function setAttr(key, el, attr) {
+    const prev = markedNodes[key];
+    if (prev === el) return;
+    if (prev) {
+      prev.removeAttribute(attr);
+      if (attr === ATTR_TOP_SPACER || attr === ATTR_TOP_PAD || attr === ATTR_BOTTOM_SPACER || attr === ATTR_BOTTOM_PAD) {
+        prev.style.removeProperty('--cmf-slot-h');
+      }
+    }
+    if (el) el.setAttribute(attr, '1');
+    markedNodes[key] = el || null;
+  }
+
+  function setCssVar(el, name, value) {
+    if (el.style.getPropertyValue(name) !== value) {
+      el.style.setProperty(name, value);
+    }
+  }
+
+  function clearCssVars(el) {
+    if (!el) return;
+    const names = [
+      '--cmf-slot-h',
+      '--cmf-gap',
+      '--cmf-shell-top-offset',
+      '--cmf-top-top',
+      '--cmf-top-width',
+      '--cmf-top-height',
+      '--cmf-bot-from-bottom',
+      '--cmf-bot-width',
+      '--cmf-bot-height',
+    ];
+    for (const n of names) el.style.removeProperty(n);
+  }
+
+  function bodyClassSignature() {
+    if (!document.body) return '';
+    return Array.from(document.body.classList)
+      .filter((c) => c !== ACTIVE_CLASS && c !== READY_CLASS)
+      .sort()
+      .join(' ');
+  }
+
+  function updateResizeTargets(targets) {
+    if (!resizeObserver) {
+      resizeObserver = new ResizeObserver(() => scheduleSync());
+    }
+    const next = new Set(targets.filter(Boolean));
+    for (const el of observedElements) {
+      if (!next.has(el)) resizeObserver.unobserve(el);
+    }
+    for (const el of next) {
+      if (!observedElements.has(el)) resizeObserver.observe(el);
+    }
+    observedElements = next;
+  }
+
+  function cleanup() {
+    isApplying = true;
+    try {
+      if (document.body) {
+        document.body.classList.remove(ACTIVE_CLASS, READY_CLASS);
+      }
+      if (markedNodes.shell) {
+        markedNodes.shell.style.removeProperty('--cmf-slot-h');
+        markedNodes.shell = null;
+      }
+      setAttr('topSpacer', null, ATTR_TOP_SPACER);
+      setAttr('topPad', null, ATTR_TOP_PAD);
+      setAttr('bottomSpacer', null, ATTR_BOTTOM_SPACER);
+      setAttr('bottomPad', null, ATTR_BOTTOM_PAD);
+      setAttr('flushTop', null, ATTR_FLUSH_TOP);
+      setAttr('flushBot', null, ATTR_FLUSH_BOT);
+      setAttr('ecoPanel', null, ATTR_COLLAPSE_ECO_BORDER);
+      clearCssVars(markedNodes.main);
+      markedNodes.main = null;
+
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        observedElements.clear();
+      }
+      if (sidebarObserver) {
+        sidebarObserver.disconnect();
+        sidebarObserver = null;
+        observedSidebar = null;
+      }
+      lastBodyClassSig = bodyClassSignature();
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  function syncLayout() {
+    ensureStyle();
+    const nodes = getGameNodes();
+    if (!nodes) {
+      cleanup();
+      return;
+    }
+
+    isApplying = true;
+    try {
+      const { body, main, playerTop, playerBottom, sidebar } = nodes;
+      if (markedNodes.main && markedNodes.main !== main) {
+        clearCssVars(markedNodes.main);
+      }
+      markedNodes.main = main;
+
+      // サイドバー内の変化（ゲーム終了・コントロール差し替え等）を監視
+      if (observedSidebar !== sidebar) {
+        if (sidebarObserver) sidebarObserver.disconnect();
+        sidebarObserver = new MutationObserver(() => scheduleSync());
+        sidebarObserver.observe(sidebar, { childList: true, subtree: true });
+        observedSidebar = sidebar;
+      }
+
+      const slotH = COMPACT_HEIGHT_MQ.matches ? 54 : 60;
+      const shell = findSidebarShell(sidebar);
+      if (markedNodes.shell && markedNodes.shell !== shell) {
+        markedNodes.shell.style.removeProperty('--cmf-slot-h');
+      }
+      markedNodes.shell = shell;
+
+      const shellRect = shell.getBoundingClientRect();
+      const topAnchor = findTopAnchor(shell, shellRect);
+      const bottomAnchor = findBottomAnchor(shell, shellRect);
+
+      // 1. スロット分の余白をサイドバー内に確保
+      setCssVar(main, '--cmf-slot-h', `${slotH}px`);
+      setCssVar(shell, '--cmf-slot-h', `${slotH}px`);
+      if (topAnchor) {
+        setCssVar(topAnchor, '--cmf-slot-h', `${slotH}px`);
+        setAttr('topSpacer', topAnchor, ATTR_TOP_SPACER);
+        setAttr('topPad', null, ATTR_TOP_PAD);
+        setAttr('flushTop', null, ATTR_FLUSH_TOP);
+      } else {
+        setAttr('topSpacer', null, ATTR_TOP_SPACER);
+        setAttr('topPad', shell, ATTR_TOP_PAD);
+        setAttr('flushTop', playerTop, ATTR_FLUSH_TOP);
+      }
+
+      if (bottomAnchor) {
+        setCssVar(bottomAnchor, '--cmf-slot-h', `${slotH}px`);
+        setAttr('bottomSpacer', bottomAnchor, ATTR_BOTTOM_SPACER);
+        setAttr('bottomPad', null, ATTR_BOTTOM_PAD);
+        setAttr('flushBot', null, ATTR_FLUSH_BOT);
+      } else {
+        setAttr('bottomSpacer', null, ATTR_BOTTOM_SPACER);
+        setAttr('bottomPad', shell, ATTR_BOTTOM_PAD);
+        setAttr('flushBot', playerBottom, ATTR_FLUSH_BOT);
+      }
+
+      // ボット対戦等、トッププレイヤー直下にオープニング欄が来る場合は二重線を消す
+      const ecoPanel = shell.querySelector('.play-controller-component--without-bot-chat-section .eco-opening-panel');
+      setAttr('ecoPanel', ecoPanel, ATTR_COLLAPSE_ECO_BORDER);
+
+      // 余白反映を即座に有効化して盤面拡大＋再計測
+      body.classList.add(ACTIVE_CLASS, READY_CLASS);
+
+      // 同期レイアウト読取りで同フレーム内にぴったり吸着
+      const freshMainRect = main.getBoundingClientRect();
+      const freshShellRect = shell.getBoundingClientRect();
+      const freshTopAnchorRect = topAnchor ? topAnchor.getBoundingClientRect() : null;
+      const freshBottomAnchorRect = bottomAnchor ? bottomAnchor.getBoundingClientRect() : null;
+
+      // left は CSS の 100% 基準、bottom 側 top は --boardRowHeight 基準（高さ変化時も即座に追従）
+      const gap = Math.max(0, freshShellRect.left - freshMainRect.right);
+      const shellTopOffset = freshShellRect.top - freshMainRect.top - main.clientTop;
+      const slotWidth = freshShellRect.width;
+      const topSlotY = (freshTopAnchorRect ? freshTopAnchorRect.bottom : freshShellRect.top) - freshMainRect.top - main.clientTop;
+      const botFromBottom = freshBottomAnchorRect ? (freshShellRect.bottom - freshBottomAnchorRect.top + slotH) : slotH;
+
+      const fmt = (n) => `${n.toFixed(2)}px`;
+      setCssVar(main, '--cmf-gap', fmt(gap));
+      setCssVar(main, '--cmf-shell-top-offset', fmt(shellTopOffset));
+      setCssVar(main, '--cmf-top-top', fmt(topSlotY));
+      setCssVar(main, '--cmf-top-width', fmt(slotWidth));
+      setCssVar(main, '--cmf-top-height', `${slotH}px`);
+      setCssVar(main, '--cmf-bot-from-bottom', fmt(botFromBottom));
+      setCssVar(main, '--cmf-bot-width', fmt(slotWidth));
+      setCssVar(main, '--cmf-bot-height', `${slotH}px`);
+
+      updateResizeTargets([body, main, sidebar, shell, topAnchor, bottomAnchor]);
+      lastBodyClassSig = bodyClassSignature();
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  function scheduleSync() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      syncLayout();
+    });
+  }
+
+  function checkUrlChange() {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      syncLayout();
+    }
+  }
+
+  function hookHistory() {
+    for (const method of ['pushState', 'replaceState']) {
+      const orig = history[method];
+      if (typeof orig !== 'function') continue;
+      history[method] = function (...args) {
+        const res = orig.apply(this, args);
+        checkUrlChange();
+        return res;
+      };
+    }
+    window.addEventListener('popstate', checkUrlChange);
+    window.addEventListener('hashchange', checkUrlChange);
+  }
+
+  function startObservers() {
+    if (bodyObserver) return;
+    const attachBodyObserver = () => {
+      if (!document.body) return;
+      bodyObserver = new MutationObserver((mutations) => {
+        if (isApplying) return;
+        let relevant = false;
+        for (const m of mutations) {
+          if (m.type === 'childList') {
+            relevant = true;
+            break;
+          }
+          if (m.type === 'attributes' && m.attributeName === 'class') {
+            const sig = bodyClassSignature();
+            if (sig !== lastBodyClassSig) {
+              lastBodyClassSig = sig;
+              relevant = true;
+              break;
+            }
+          }
+        }
+        if (relevant) {
+          checkUrlChange();
+          scheduleSync();
+        }
+      });
+      bodyObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class'],
+        childList: true,
+      });
+      scheduleSync();
+    };
+
+    if (document.body) {
+      attachBodyObserver();
+    } else {
+      const rootObs = new MutationObserver(() => {
+        if (document.body) {
+          rootObs.disconnect();
+          attachBodyObserver();
+        }
+      });
+      rootObs.observe(document.documentElement, { childList: true });
+    }
+  }
+
+  // 一瞬のガタつきを抑えるため、初回・リサイズ・URL遷移は同期更新を併用
+  ensureStyle();
+  hookHistory();
+  window.addEventListener('resize', syncLayout, { passive: true });
+  DESKTOP_MQ.addEventListener('change', syncLayout);
+  COMPACT_HEIGHT_MQ.addEventListener('change', syncLayout);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      startObservers();
+      syncLayout();
+    }, { once: true });
+  } else {
+    startObservers();
+    syncLayout();
+  }
+  window.addEventListener('load', () => {
+    syncLayout();
+    scheduleSync();
+    setTimeout(syncLayout, 50);
+  }, { passive: true });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(scheduleSync);
+  }
+})();
