@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Full-Board
 // @namespace    https://www.chess.com/
-// @version      1.0.0
+// @version      1.0.1
 // @description  For the sake of your eyes, let us move whatever is above and below it out of the way for a bit...
 // @author       Y-Taichi
 // @license      MIT
@@ -61,6 +61,8 @@
     /^\/game\/live(?:\/|$)/,
     /^\/game\/daily(?:\/|$)/,
     /^\/game\/computer(?:\/|$)/,
+    /^\/game\/coach(?:\/|$)/,
+    /^\/game\/bot(?:\/|$)/,
     /^\/game\/\d+(?:\/|$)/,
   ];
 
