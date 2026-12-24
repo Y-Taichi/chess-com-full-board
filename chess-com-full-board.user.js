@@ -21,7 +21,7 @@
   const READY_CLASS = 'cmf-ready';
   const DESKTOP_MQ = window.matchMedia('(min-width: 60em)');
   const COMPACT_HEIGHT_MQ = window.matchMedia('(max-height: 820px)');
-  const AVATAR_GAP_PERCENT = 55.5;
+  const AVATAR_GAP_PERCENT = 2.5;
 
   const ATTR_TOP_SPACER = 'data-cmf-top-spacer';
   const ATTR_TOP_PAD = 'data-cmf-top-pad';
