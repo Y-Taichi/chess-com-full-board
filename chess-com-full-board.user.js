@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Full-Board
 // @namespace    https://www.chess.com/
-// @version      1.0.2
+// @version      1.0.3
 // @description  For the sake of your eyes, let us move whatever is above and below it out of the way for a bit...
 // @author       Y-Taichi
 // @license      MIT
@@ -19,10 +19,19 @@
   const STYLE_ID = 'cmf-fullboard-style';
   const ACTIVE_CLASS = 'cmf-active';
   const READY_CLASS = 'cmf-ready';
+  const PENDING_CLASS = 'cmf-pending';
+  const CLOAK_SIDEBAR_CLASS = 'cmf-cloak-sidebar';
+  const REVEAL_CLASS = 'cmf-reveal';
+  const REVEAL_SIDEBAR_CLASS = 'cmf-reveal-sidebar';
   const DESKTOP_MQ = window.matchMedia('(min-width: 60em)');
   const COMPACT_HEIGHT_MQ = window.matchMedia('(max-height: 820px)');
   const AVATAR_GAP_PERCENT = 2.5;
   const PLAYER_SLOT_PAD_X = 12;
+  const PENDING_MAX_MS = 5000;
+  const PENDING_AFTER_DCL_MS = 3000;
+  const PENDING_LOBBY_AFTER_DCL_MS = 1200;
+  const PENDING_ANCHOR_WAIT_MS = 350;
+  const REVEAL_CLEANUP_MS = 260;
 
   const ATTR_TOP_SPACER = 'data-cmf-top-spacer';
   const ATTR_TOP_PAD = 'data-cmf-top-pad';
@@ -126,7 +135,36 @@
   ];
 
   const CSS = `
+@keyframes cmf-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @media all and (min-width: 60em) {
+  /* 初回描画時に上下プレイヤーバーが一瞬映ってから移動する現象を防止 */
+  html.${PENDING_CLASS} body.board-layout:not(.double-board):not(.theatre-mode):not(.events-layout-v2):not(.no-players) {
+    --playerHeight: 0rem !important;
+    --playersHeight: 0rem !important;
+    --gutterBoardToTopPlayer: 0rem !important;
+    --gutterBoardToBottomPlayer: 0rem !important;
+  }
+
+  /* opacity のみで隠し、visibility を保つことで初回計測 (isVisible / getBoundingClientRect) を正確に行う */
+  html.${PENDING_CLASS} #board-layout-main,
+  html.${PENDING_CLASS} #board-layout-player-top,
+  html.${PENDING_CLASS} #board-layout-player-bottom,
+  html.${PENDING_CLASS}.${CLOAK_SIDEBAR_CLASS} #board-layout-sidebar {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html.${REVEAL_CLASS} #board-layout-main,
+    html.${REVEAL_CLASS}.${REVEAL_SIDEBAR_CLASS} #board-layout-sidebar {
+      animation: cmf-fade-in 0.16s ease-out both;
+    }
+  }
+
   body.${ACTIVE_CLASS}.${READY_CLASS}:not(.double-board):not(.theatre-mode):not(.events-layout-v2) {
     --playerHeight: 0rem !important;
     --playersHeight: 0rem !important;
@@ -472,12 +510,21 @@
   let resizeObserver = null;
   let observedElements = new Set();
   let bodyObserver = null;
+  let bodyObserverSubtree = false;
   let sidebarObserver = null;
   let observedSidebar = null;
   let playerObserver = null;
   let observedPlayerTop = null;
   let observedPlayerBottom = null;
   let rafId = 0;
+  let pendingTimer = 0;
+  let pendingDclTimer = 0;
+  let anchorWaitTimer = 0;
+  let allowNoAnchorReveal = false;
+  let revealTimer = 0;
+  let revealTarget = null;
+  let revealEndHandler = null;
+  let dclPassed = document.readyState !== 'loading';
   let markedNodes = {
     topSpacer: null,
     topPad: null,
@@ -524,6 +571,125 @@
       if (re.test(p)) return true;
     }
     return false;
+  }
+
+  function isLobbyCapableUrl(pathname) {
+    const p = normalizePath(pathname);
+    return /^\/play\/(?:online|arena)(?:\/|$)/.test(p);
+  }
+
+  function shouldCloakSidebar(pathname) {
+    return !isLobbyCapableUrl(pathname);
+  }
+
+  function isPending() {
+    return document.documentElement.classList.contains(PENDING_CLASS);
+  }
+
+  function clearPendingTimers() {
+    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = 0; }
+    if (pendingDclTimer) { clearTimeout(pendingDclTimer); pendingDclTimer = 0; }
+    if (anchorWaitTimer) { clearTimeout(anchorWaitTimer); anchorWaitTimer = 0; }
+    allowNoAnchorReveal = false;
+  }
+
+  function clearReveal() {
+    if (revealTimer) { clearTimeout(revealTimer); revealTimer = 0; }
+    if (revealTarget && revealEndHandler) {
+      revealTarget.removeEventListener('animationend', revealEndHandler);
+    }
+    revealTarget = null;
+    revealEndHandler = null;
+    document.documentElement.classList.remove(REVEAL_CLASS, REVEAL_SIDEBAR_CLASS);
+  }
+
+  function configureBodyObserver(needSubtree) {
+    if (!bodyObserver || !document.body) return;
+    if (bodyObserverSubtree === needSubtree) return;
+    bodyObserver.disconnect();
+    bodyObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['class'],
+      childList: true,
+      subtree: needSubtree,
+    });
+    bodyObserverSubtree = needSubtree;
+  }
+
+  function stopPendingCloak(animate, mainForReveal) {
+    const root = document.documentElement;
+    if (!root.classList.contains(PENDING_CLASS)) return;
+    const hadSidebarCloak = root.classList.contains(CLOAK_SIDEBAR_CLASS);
+    clearPendingTimers();
+    root.classList.remove(PENDING_CLASS, CLOAK_SIDEBAR_CLASS);
+    configureBodyObserver(false);
+
+    if (animate) {
+      clearReveal();
+      root.classList.add(REVEAL_CLASS);
+      if (hadSidebarCloak) root.classList.add(REVEAL_SIDEBAR_CLASS);
+      if (mainForReveal) {
+        revealTarget = mainForReveal;
+        revealEndHandler = (ev) => {
+          if (ev.target === mainForReveal) clearReveal();
+        };
+        mainForReveal.addEventListener('animationend', revealEndHandler);
+      }
+      revealTimer = setTimeout(clearReveal, REVEAL_CLEANUP_MS);
+    }
+  }
+
+  function scheduleDclPendingTimeout() {
+    if (!isPending() || pendingDclTimer) return;
+    const delay = isLobbyCapableUrl(location.pathname) ? PENDING_LOBBY_AFTER_DCL_MS : PENDING_AFTER_DCL_MS;
+    pendingDclTimer = setTimeout(() => {
+      pendingDclTimer = 0;
+      stopPendingCloak(false);
+    }, delay);
+  }
+
+  function startPendingCloak() {
+    if (!DESKTOP_MQ.matches || !isGamePageUrl(location.pathname)) {
+      stopPendingCloak(false);
+      return;
+    }
+    const root = document.documentElement;
+    clearReveal();
+    clearPendingTimers();
+    root.classList.add(PENDING_CLASS);
+    if (shouldCloakSidebar(location.pathname)) {
+      root.classList.add(CLOAK_SIDEBAR_CLASS);
+    } else {
+      root.classList.remove(CLOAK_SIDEBAR_CLASS);
+    }
+    configureBodyObserver(true);
+    pendingTimer = setTimeout(() => {
+      pendingTimer = 0;
+      stopPendingCloak(false);
+    }, PENDING_MAX_MS);
+    if (dclPassed) scheduleDclPendingTimeout();
+  }
+
+  function shouldReleasePendingWithoutNodes() {
+    if (!DESKTOP_MQ.matches || !isGamePageUrl(location.pathname)) return true;
+    const body = document.body;
+    if (!body) return false;
+    const cl = body.classList;
+    if (cl.contains('double-board') || cl.contains('theatre-mode') || cl.contains('events-layout-v2') || cl.contains('no-players')) {
+      return true;
+    }
+    if (dclPassed && isLobbyCapableUrl(location.pathname) && cl.contains('board-layout') && !cl.contains('with-players')) {
+      return true;
+    }
+    return false;
+  }
+
+  function triggerReactiveSync() {
+    if (isPending()) {
+      syncLayout();
+    } else {
+      scheduleSync();
+    }
   }
 
   function isVisible(el) {
@@ -908,6 +1074,9 @@
     const nodes = getGameNodes();
     if (!nodes) {
       cleanup();
+      if (isPending() && shouldReleasePendingWithoutNodes()) {
+        stopPendingCloak(false);
+      }
       return;
     }
 
@@ -923,7 +1092,7 @@
       if (observedSidebar !== sidebar) {
         if (sidebarObserver) sidebarObserver.disconnect();
         sidebarObserver = new MutationObserver(() => {
-          if (!isApplying) scheduleSync();
+          if (!isApplying) triggerReactiveSync();
         });
         sidebarObserver.observe(sidebar, { childList: true, subtree: true });
         observedSidebar = sidebar;
@@ -933,7 +1102,7 @@
       if (observedPlayerTop !== playerTop || observedPlayerBottom !== playerBottom) {
         if (playerObserver) playerObserver.disconnect();
         playerObserver = new MutationObserver(() => {
-          if (!isApplying) scheduleSync();
+          if (!isApplying) triggerReactiveSync();
         });
         playerObserver.observe(playerTop, {
           childList: true,
@@ -1029,6 +1198,36 @@
 
       updateResizeTargets([body, main, sidebar, shell, topAnchor, bottomAnchor]);
       lastBodyClassSig = bodyClassSignature();
+
+      // 初回表示の解除判定: 左右座標とプレイヤー情報が確定した瞬間のみフェードイン表示
+      if (isPending()) {
+        const ptRect = playerTop.getBoundingClientRect();
+        const pbRect = playerBottom.getBoundingClientRect();
+        const positionedOk =
+          slotWidth >= 200 &&
+          freshMainRect.width > 0 &&
+          Math.abs(ptRect.left - freshShellRect.left) <= 2 &&
+          Math.abs(pbRect.left - freshShellRect.left) <= 2 &&
+          Math.abs(ptRect.width - slotWidth) <= 2 &&
+          Math.abs(pbRect.width - slotWidth) <= 2;
+        const rolesOk = !!(
+          slotRoles.top.avatar &&
+          slotRoles.top.info &&
+          slotRoles.bottom.avatar &&
+          slotRoles.bottom.info
+        );
+        const anchorsOk = !!(topAnchor || bottomAnchor) || allowNoAnchorReveal;
+
+        if (positionedOk && rolesOk && anchorsOk) {
+          stopPendingCloak(true, main);
+        } else if (positionedOk && rolesOk && !anchorWaitTimer) {
+          anchorWaitTimer = setTimeout(() => {
+            anchorWaitTimer = 0;
+            allowNoAnchorReveal = true;
+            syncLayout();
+          }, PENDING_ANCHOR_WAIT_MS);
+        }
+      }
     } finally {
       isApplying = false;
     }
@@ -1045,6 +1244,15 @@
   function checkUrlChange() {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
+      if (!isGamePageUrl(location.pathname)) {
+        stopPendingCloak(false);
+        clearReveal();
+        cleanup();
+        return;
+      }
+      if (DESKTOP_MQ.matches && !(document.body && document.body.classList.contains(READY_CLASS))) {
+        startPendingCloak();
+      }
       syncLayout();
     }
   }
@@ -1086,15 +1294,11 @@
         }
         if (relevant) {
           checkUrlChange();
-          scheduleSync();
+          triggerReactiveSync();
         }
       });
-      bodyObserver.observe(document.body, {
-        attributes: true,
-        attributeFilter: ['class'],
-        childList: true,
-      });
-      scheduleSync();
+      configureBodyObserver(isPending());
+      triggerReactiveSync();
     };
 
     if (document.body) {
@@ -1110,20 +1314,28 @@
     }
   }
 
-  // 一瞬のガタつきを抑えるため、初回・リサイズ・URL遷移は同期更新を併用
+  // 一瞬のガタつき・上下ネームタグのフラッシュを抑えるため、初回描画前にクロークを設定
   ensureStyle();
+  startPendingCloak();
   hookHistory();
   window.addEventListener('resize', syncLayout, { passive: true });
-  DESKTOP_MQ.addEventListener('change', syncLayout);
+  DESKTOP_MQ.addEventListener('change', () => {
+    if (!DESKTOP_MQ.matches) stopPendingCloak(false);
+    syncLayout();
+  });
   COMPACT_HEIGHT_MQ.addEventListener('change', syncLayout);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
+      dclPassed = true;
       startObservers();
       syncLayout();
+      scheduleDclPendingTimeout();
     }, { once: true });
   } else {
+    dclPassed = true;
     startObservers();
     syncLayout();
+    scheduleDclPendingTimeout();
   }
   window.addEventListener('load', () => {
     syncLayout();
